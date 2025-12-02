@@ -1,6 +1,6 @@
-# veto-mvvm
+# @appboypov/veto-mvvm
 
-View/ViewModel pattern implementation and lightweight dependency injection container for React.
+MVVM pattern implementation and lightweight dependency injection container for React, inspired by Flutter.
 
 ## Installation
 
@@ -10,257 +10,229 @@ npm install @appboypov/veto-mvvm
 
 ## Features
 
-- **ViewModel pattern** for separating UI from business logic
-- **Lightweight DI container** inspired by Flutter's get_it
-- **Lifecycle management** with init/dispose hooks
-- **Three registration types**: singleton, lazy singleton, factory
-- **TypeScript-first** with full type inference
+- **BaseViewModel class** - Abstract class with lifecycle management and `notifyListeners()`
+- **ViewModelBuilder component** - Declarative ViewModel creation and lifecycle management
+- **Lightweight DI container** - Inspired by Flutter's get_it
+- **React 18 concurrent mode support** via `useSyncExternalStore`
 - **Zero dependencies** (peer dependency on React 18+)
 
 ## Quick Start
 
+### BaseViewModel + ViewModelBuilder
+
 ```tsx
-import { locator, locate, useService, useViewModel, ViewModel } from '@appboypov/veto-mvvm';
+import { BaseViewModel, ViewModelBuilder } from '@appboypov/veto-mvvm';
 
-// Register services at app startup
-locator.registerLazySingleton('usersApi', () => new UsersApi());
-locator.registerLazySingleton('usersService', () => new UsersService(locate('usersApi')));
+class CounterViewModel extends BaseViewModel {
+  private _count = 0;
 
-// Use in components
-function UsersPage() {
-  const usersService = useService<UsersService>('usersService');
-  // ...
+  get count() {
+    return this._count;
+  }
+
+  increment() {
+    this._count++;
+    this.notifyListeners(); // Triggers rebuild
+  }
+
+  async initialise(): Promise<void> {
+    // Load initial data here
+    await super.initialise(); // Call LAST
+  }
+
+  dispose(): void {
+    // Cleanup here
+    super.dispose(); // Call LAST
+  }
 }
+
+function CounterView() {
+  return (
+    <ViewModelBuilder
+      viewModelBuilder={() => new CounterViewModel()}
+      builder={(vm, isInitialised) => (
+        <div>
+          {isInitialised ? (
+            <>
+              <p>Count: {vm.count}</p>
+              <button onClick={() => vm.increment()}>+</button>
+            </>
+          ) : (
+            <p>Loading...</p>
+          )}
+        </div>
+      )}
+    />
+  );
+}
+```
+
+## API - BaseViewModel
+
+### `BaseViewModel<A>`
+
+Abstract base class for ViewModels with lifecycle management.
+
+```typescript
+class MyViewModel extends BaseViewModel<MyArgs> {
+  // Your ViewModel implementation
+}
+```
+
+#### Properties
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `isInitialised` | `boolean` | Whether `initialise()` has completed |
+| `isMounted` | `boolean` | Whether component is mounted |
+| `arguments` | `A \| undefined` | Arguments passed via `argumentBuilder` |
+
+#### Methods
+
+| Method | Description |
+|--------|-------------|
+| `initialise()` | Async initialization. Call `super.initialise()` LAST |
+| `dispose()` | Cleanup. Call `super.dispose()` LAST |
+| `notifyListeners()` | Trigger rebuild of subscribed components |
+
+#### Example
+
+```typescript
+class UserViewModel extends BaseViewModel<{ userId: string }> {
+  user: User | null = null;
+  isLoading = false;
+
+  async initialise(): Promise<void> {
+    this.isLoading = true;
+    this.notifyListeners();
+
+    this.user = await fetchUser(this.arguments!.userId);
+    this.isLoading = false;
+
+    await super.initialise(); // Sets isInitialised = true
+  }
+
+  dispose(): void {
+    // Cleanup subscriptions, etc.
+    super.dispose();
+  }
+}
+```
+
+## API - ViewModelBuilder
+
+### `ViewModelBuilder<T, A>`
+
+Component that creates, manages, and provides a BaseViewModel to its children.
+
+```tsx
+<ViewModelBuilder
+  viewModelBuilder={() => new MyViewModel()}
+  argumentBuilder={() => ({ userId: '123' })}
+  builder={(vm, isInitialised, child) => (
+    // Your UI here
+  )}
+  child={<StaticContent />}
+  shouldDispose={true}
+  onDispose={(vm) => console.log('Disposed')}
+/>
+```
+
+#### Props
+
+| Prop | Type | Default | Description |
+|------|------|---------|-------------|
+| `viewModelBuilder` | `() => T` | required | Factory to create ViewModel |
+| `argumentBuilder` | `() => A` | - | Factory to provide arguments |
+| `builder` | `(vm, isInit, child?) => ReactNode` | required | Render function |
+| `child` | `ReactNode` | - | Non-rebuilding child |
+| `shouldDispose` | `boolean` | `true` | Dispose ViewModel on unmount |
+| `onDispose` | `(vm) => void` | - | Callback before dispose |
+
+#### Example with Arguments
+
+```tsx
+function UserProfile({ userId }: { userId: string }) {
+  return (
+    <ViewModelBuilder
+      viewModelBuilder={() => new UserViewModel()}
+      argumentBuilder={() => ({ userId })}
+      builder={(vm, isInitialised) => (
+        <div>
+          {!isInitialised ? (
+            <p>Loading...</p>
+          ) : (
+            <div>
+              <h1>{vm.user?.name}</h1>
+              <p>{vm.user?.email}</p>
+            </div>
+          )}
+        </div>
+      )}
+    />
+  );
+}
+```
+
+#### Example with Non-Rebuilding Child
+
+```tsx
+<ViewModelBuilder
+  viewModelBuilder={() => new ListViewModel()}
+  child={<ExpensiveHeader />}
+  builder={(vm, isInitialised, child) => (
+    <div>
+      {child}
+      <ul>
+        {vm.items.map(item => <li key={item.id}>{item.name}</li>)}
+      </ul>
+    </div>
+  )}
+/>
 ```
 
 ## API - Dependency Injection
 
 ### `LocatorService`
 
-The DI container class. Access via `locator` singleton or `LocatorService.I`.
-
-### `locator`
-
-Singleton instance of the DI container.
-
-```typescript
-import { locator } from '@appboypov/veto-mvvm';
-```
+The DI container class. Access via `locator` singleton.
 
 ### Registration Methods
 
-#### `registerSingleton<T>(key: string, instance: T): T`
-
-Register a pre-created instance. Same instance returned on every `get()`.
-
 ```typescript
-const api = new UsersApi();
-locator.registerSingleton('usersApi', api);
-```
+import { locator, locate } from '@appboypov/veto-mvvm';
 
-#### `registerLazySingleton<T>(key: string, factory: () => T): void`
+// Pre-created instance (eager)
+locator.registerSingleton('api', new UsersApi());
 
-Register a factory for lazy instantiation. Instance created on first access, then cached.
+// Lazy instantiation (created on first access)
+locator.registerLazySingleton('service', () => new UsersService(locate('api')));
 
-```typescript
-locator.registerLazySingleton('usersApi', () => new UsersApi());
-locator.registerLazySingleton('usersService', () =>
-  new UsersService(locate('usersApi'))
-);
-```
-
-#### `registerFactory<T>(key: string, factory: () => T): void`
-
-Register a factory. New instance created on every `get()`.
-
-```typescript
-locator.registerFactory('userDto', () => new UserDto());
+// New instance every time
+locator.registerFactory('dto', () => new UserDto());
 ```
 
 ### Retrieval Methods
 
-#### `get<T>(key: string): T`
-
-Get an instance by key.
-
 ```typescript
-const service = locator.get<UsersService>('usersService');
-```
+// Direct access
+const service = locator.get<UsersService>('service');
 
-#### `locate<T>(key: string): T`
+// Shorthand
+const service = locate<UsersService>('service');
 
-Shorthand function for `locator.get()`.
-
-```typescript
-const service = locate<UsersService>('usersService');
-```
-
-#### `useService<T>(key: string): T`
-
-React hook for accessing services. Memoized to prevent re-lookups.
-
-```typescript
+// React hook (memoized)
 function MyComponent() {
-  const usersService = useService<UsersService>('usersService');
-  // ...
+  const service = useService<UsersService>('service');
 }
 ```
 
 ### Utility Methods
 
-#### `isRegistered(key: string): boolean`
-
-Check if a key is registered.
-
-#### `unregister(key: string): void`
-
-Remove a registration.
-
-#### `reset(): void`
-
-Clear all registrations. Useful for testing.
-
 ```typescript
-beforeEach(() => {
-  locator.reset();
-  locator.registerSingleton('mockApi', new MockUsersApi());
-});
-```
-
-## API - ViewModel Pattern
-
-### `ViewModel<A>` Interface
-
-Base interface for ViewModels.
-
-```typescript
-interface ViewModel<A = void> {
-  readonly arguments: A;
-  readonly isInitialised: boolean;
-  readonly isMounted: boolean;
-}
-```
-
-### `useViewModel<T, A>(options): T & { rebuild: () => void }`
-
-Hook for implementing the ViewModel pattern.
-
-#### Options
-
-| Property | Type | Description |
-|----------|------|-------------|
-| `create` | `(args: A) => T` | Factory function to create the ViewModel |
-| `arguments` | `A` | Arguments passed to the ViewModel |
-| `onInitialise` | `(vm: T) => void \| Promise<void>` | Called after creation |
-| `onDispose` | `(vm: T) => void` | Called on unmount |
-
-#### Example
-
-```tsx
-interface UserListViewModel extends ViewModel<{ teamId: string }> {
-  users: User[];
-  isLoading: boolean;
-  loadUsers: () => Promise<void>;
-}
-
-function UserListView({ teamId }: { teamId: string }) {
-  const vm = useViewModel<UserListViewModel, { teamId: string }>({
-    arguments: { teamId },
-    create: (args) => {
-      const [users, setUsers] = useState<User[]>([]);
-      const [isLoading, setIsLoading] = useState(false);
-
-      const loadUsers = async () => {
-        setIsLoading(true);
-        const data = await fetchTeamUsers(args.teamId);
-        setUsers(data);
-        setIsLoading(false);
-      };
-
-      return {
-        arguments: args,
-        isInitialised: false,
-        isMounted: true,
-        users,
-        isLoading,
-        loadUsers,
-      };
-    },
-    onInitialise: async (vm) => {
-      await vm.loadUsers();
-    },
-    onDispose: (vm) => {
-      console.log('Cleanup');
-    },
-  });
-
-  if (!vm.isInitialised) return <Loading />;
-
-  return (
-    <ul>
-      {vm.users.map(user => <li key={user.id}>{user.name}</li>)}
-    </ul>
-  );
-}
-```
-
-### `ViewModelProvider<T, A>`
-
-Component wrapper alternative to `useViewModel`.
-
-```tsx
-function App() {
-  return (
-    <ViewModelProvider
-      create={() => createUserListViewModel()}
-      onInitialise={async (vm) => await vm.loadUsers()}
-      onDispose={(vm) => vm.cleanup()}
-    >
-      {(vm, isInitialised) => (
-        isInitialised ? <UserList users={vm.users} /> : <Loading />
-      )}
-    </ViewModelProvider>
-  );
-}
-```
-
-### Utility Hooks
-
-#### `useIsMounted(): () => boolean`
-
-Track component mount state.
-
-```tsx
-const isMounted = useIsMounted();
-
-const loadData = async () => {
-  const data = await fetchData();
-  if (isMounted()) {
-    setState(data);
-  }
-};
-```
-
-#### `useForceUpdate(): () => void`
-
-Get a function to force re-render.
-
-```tsx
-const forceUpdate = useForceUpdate();
-// ... later
-forceUpdate(); // Trigger re-render
-```
-
-#### `useInitialised(): [boolean, (value: boolean) => void]`
-
-Track initialization state.
-
-```tsx
-const [isInitialised, setInitialised] = useInitialised();
-
-useEffect(() => {
-  loadData().then(() => setInitialised(true));
-}, []);
+locator.isRegistered('key');  // Check if registered
+locator.unregister('key');    // Remove registration
+locator.reset();              // Clear all (for testing)
 ```
 
 ## Patterns
@@ -270,16 +242,9 @@ useEffect(() => {
 ```typescript
 // services/setup.ts
 export function setupServices() {
-  // APIs
-  locator.registerLazySingleton('usersApi', () => new UsersApi(firestore));
-  locator.registerLazySingleton('ordersApi', () => new OrdersApi(firestore));
-
-  // Services (depend on APIs)
+  locator.registerLazySingleton('usersApi', () => new UsersApi());
   locator.registerLazySingleton('usersService', () =>
     new UsersService(locate('usersApi'))
-  );
-  locator.registerLazySingleton('ordersService', () =>
-    new OrdersService(locate('ordersApi'), locate('usersService'))
   );
 }
 
@@ -288,18 +253,33 @@ setupServices();
 ReactDOM.createRoot(root).render(<App />);
 ```
 
-### Testing with Mock Services
+### ViewModel with Service Injection
 
 ```typescript
-describe('UserList', () => {
+class UsersViewModel extends BaseViewModel {
+  private usersService = locate<UsersService>('usersService');
+  users: User[] = [];
+
+  async initialise(): Promise<void> {
+    this.users = await this.usersService.getUsers();
+    await super.initialise();
+  }
+}
+```
+
+### Testing with Mocks
+
+```typescript
+describe('UsersViewModel', () => {
   beforeEach(() => {
     locator.reset();
     locator.registerSingleton('usersService', new MockUsersService());
   });
 
-  it('renders users', () => {
-    render(<UserList />);
-    // ...
+  it('loads users on init', async () => {
+    const vm = new UsersViewModel();
+    await vm.initialise();
+    expect(vm.users).toHaveLength(2);
   });
 });
 ```
